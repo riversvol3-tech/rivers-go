@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Rivers Remote</title>
+<style>
+  :root{color-scheme:dark;--bg:#0f1115;--card:#171a21;--line:#272b35;--text:#e6e9ef;--muted:#9aa3b2;--accent:#3b82f6;--bad:#ef4444}
+  *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Arabic",sans-serif}
+  main{width:min(420px,92vw);background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px}
+  h1{font-size:20px;margin:0 0 6px;display:flex;gap:10px;align-items:center}h1 svg{width:22px;height:22px}
+  p{color:var(--muted);margin:0 0 18px;font-size:14px}
+  input{width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:#0b0d11;color:var(--text);font-size:18px;letter-spacing:2px;direction:ltr;text-align:center}
+  button{width:100%;margin-top:12px;padding:12px;border:0;border-radius:10px;background:var(--accent);color:#fff;font-size:16px;font-weight:600;cursor:pointer}
+  button.link{background:none;color:var(--muted);font-weight:400;font-size:13px;margin-top:16px}
+  #msg{margin-top:14px;font-size:14px;min-height:21px}#msg.bad{color:var(--bad)}
+  .spin{width:18px;height:18px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;display:inline-block;vertical-align:-4px;margin-inline-end:8px;animation:s .8s linear infinite}
+  @keyframes s{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<main>
+  <h1><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><span data-i="title"></span></h1>
+  <p data-i="sub"></p>
+  <form id="f"><input id="id" inputmode="numeric" autocomplete="off" placeholder="000 000 000"><button data-i="go"></button></form>
+  <div id="msg"></div>
+  <button class="link" id="lang"></button>
+</main>
+<script src="nacl-fast.min.js"></script>
+<script>
+"use strict";
+/* Fixed link for Rivers Remote: finds the PC's current internet address by its Rivers ID and opens it.
+   The PC posts its address, signed with its own key, to a public notice board (ntfy). This page checks the
+   signature (and the key fingerprint in the link, when there is one) before opening anything. No secrets here. */
+const L = {
+  en: { title: "Rivers Remote", sub: "Type the PC's Rivers ID to open it. You'll still need the PIN.", go: "Open my PC", finding: "Finding your PC…",
+        notFound: "No address found for this ID. Is the PC on, with Fixed ID and the internet link turned on?", fpBad: "An address was found but its key doesn't match this link. Not opened, for safety.",
+        many: "More than one PC answers to this ID. Use the full link from your control panel.", offline: "Found the PC's address, but it isn't answering. The PC may be off, or this network blocks it.",
+        net: "Can't reach the notice board from this network.", bad: "Type the 9-digit ID.", lang: "العربية" },
+  ar: { title: "Rivers Remote", sub: "اكتب رقم Rivers للكمبيوتر لفتحه. ستحتاج الرمز السري أيضاً.", go: "افتح الكمبيوتر", finding: "جارٍ البحث عن الكمبيوتر…",
+        notFound: "لا يوجد عنوان لهذا الرقم. هل الكمبيوتر يعمل مع تفعيل الرقم الثابت ورابط الإنترنت؟", fpBad: "وُجد عنوان لكن مفتاحه لا يطابق هذا الرابط. لم يُفتح حفاظاً على الأمان.",
+        many: "أكثر من كمبيوتر يستخدم هذا الرقم. استخدم الرابط الكامل من لوحة التحكم.", offline: "وُجد عنوان الكمبيوتر لكنه لا يستجيب. ربما الكمبيوتر مطفأ أو الشبكة تحجبه.",
+        net: "لا يمكن الوصول إلى لوحة الإشعارات من هذه الشبكة.", bad: "اكتب الرقم المكوّن من 9 خانات.", lang: "English" }
+};
+let lang = (navigator.language || "").startsWith("ar") ? "ar" : "en";
+const $ = s => document.querySelector(s), tr = k => L[lang][k];
+function paint() {
+  document.documentElement.lang = lang; document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  document.querySelectorAll("[data-i]").forEach(e => e.textContent = tr(e.dataset.i)); $("#lang").textContent = tr("lang");
+}
+$("#lang").onclick = () => { lang = lang === "ar" ? "en" : "ar"; paint(); };
+const say = (k, bad, spin) => { const m = $("#msg"); m.className = bad ? "bad" : ""; m.innerHTML = (spin ? '<span class="spin"></span>' : "") + tr(k); };
+const enc = new TextEncoder();
+const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const hex = b => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+async function sha512hex(s) { return hex(new Uint8Array(await crypto.subtle.digest("SHA-512", typeof s === "string" ? enc.encode(s) : s))); }
+async function topicFor(id) { return "rr" + (await sha512hex("rivers-remote-id:" + id)).slice(0, 24); }
+async function fingerprint(pub) { return (await sha512hex(pub)).slice(0, 16).toUpperCase(); }
+
+async function open(id, fpWant) {
+  say("finding", false, true);
+  let txt;
+  try {
+    const r = await fetch("https://ntfy.sh/" + (await topicFor(id)) + "/json?poll=1&since=all", { cache: "no-store" });
+    txt = await r.text();
+  } catch (e) { say("net", true); return; }
+  let best = null; const keys = new Set();
+  for (const line of txt.split("\n")) {
+    try {
+      const ev = JSON.parse(line); if (ev.event !== "message") continue;
+      const m = JSON.parse(ev.message);
+      if (!/^https:\/\//.test(m.url || "")) continue;
+      const canon = m.url + "|" + m.ts + "|" + m.bp + "|" + m.sp + "|" + (m.lan || []).join(",");
+      if (!nacl.sign.detached.verify(enc.encode(canon), b64d(m.sig), b64d(m.sp))) continue;
+      m.fp = await fingerprint(b64d(m.bp));
+      if (fpWant && m.fp !== fpWant) { if (!best) best = "fp"; continue; }
+      keys.add(m.bp + m.sp);
+      if (!best || best === "fp" || m.ts > best.ts) best = m;
+    } catch (e) {}
+  }
+  if (!best) { say("notFound", true); return; }
+  if (best === "fp") { say("fpBad", true); return; }
+  if (!fpWant && keys.size > 1) { say("many", true); return; }
+  try { await fetch(best.url.replace(/\/?$/, "/") + "ping", { mode: "no-cors", cache: "no-store" }); }
+  catch (e) { say("offline", true); return; }
+  const fp = best.fp.match(/.{4}/g).join(" ");
+  location.replace(best.url.replace(/\/?$/, "/") + "#fp=" + encodeURIComponent(fp) + "&lang=" + lang);
+}
+
+$("#f").onsubmit = e => {
+  e.preventDefault();
+  const id = $("#id").value.replace(/\D/g, "");
+  if (!/^\d{9}$/.test(id)) { say("bad", true); return; }
+  open(id, "");
+};
+paint();
+// Link form: #ID or #ID-FINGERPRINT (fingerprint = 16 hex characters from the control panel)
+const h = decodeURIComponent(location.hash.slice(1)).replace(/\s/g, "");
+const mm = h.match(/^(\d{9})(?:[-.]([0-9a-fA-F]{16}))?$/);
+if (mm) { $("#id").value = mm[1].replace(/(\d{3})(?=\d)/g, "$1 "); open(mm[1], (mm[2] || "").toUpperCase()); }
+</script>
+</body>
+</html>
